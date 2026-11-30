@@ -27,12 +27,12 @@ floats are forbidden.
 ### Chains (multi-network capability sheet)
 | | |
 |---|---|
-| `GET /v1/chains` | Every settleable venue with a **live liveness probe**: 7 real EVM mainnets — `base` (8453), `ethereum` (1), `arbitrum` (42161), `polygon` (137), `optimism` (10), `bsc` (56), `avalanche` (43114) — each with verified chain id, settleable tokens (real contract addresses + per-network decimals), confirmation depth and explorer prefix; plus 3 watch-only non-EVM mainnets — `bitcoin` (Esplora), `solana` (JSON-RPC), `tron` (TronGrid) — and `simnet` (demo) when enabled. |
+| `GET /v1/chains` | Every settleable venue with a **live liveness probe**: 7 real EVM mainnets — `base` (8453), `ethereum` (1), `arbitrum` (42161), `polygon` (137), `optimism` (10), `bsc` (56), `avalanche` (43114) — each with verified chain id, settleable tokens (real contract addresses + per-network decimals), confirmation depth and explorer prefix; plus 4 watch-only non-EVM mainnets — `bitcoin` (Esplora), `solana` (JSON-RPC), `tron` (TronGrid), `stellar` (Horizon: XLM + Circle-issuer USDC, stroop precision, ledger-final confirmations) — and `simnet` (demo) when enabled. |
 
 ### Assets (invoice-able catalog — drives asset-first invoicing)
 | | |
 |---|---|
-| `GET /v1/assets` | Every asset the engine can price (57 today), each with `default_chain` + `default_network` (the venue used when an invoice omits routing), `decimals` on the default network, `settleable` flag and the full `settleable_networks[]` list. 37 assets settle today across the 10 real chains; the rest (XRP, DOGE, ADA, TON…) are priced for quotes with settlement on the roadmap. |
+| `GET /v1/assets` | Every asset the engine can price (57 today), each with `default_chain` + `default_network` (the venue used when an invoice omits routing), `decimals` on the default network, `settleable` flag and the full `settleable_networks[]` list. 38 assets settle today across the 11 real chains (XLM now settles on `stellar`; USDC also on `stellar` via Circle's issuer); the rest (XRP, DOGE, ADA, TON…) are priced for quotes with settlement on the roadmap. |
 
 ### Keys
 | | |
@@ -48,7 +48,7 @@ floats are forbidden.
 ### Invoices
 | | |
 |---|---|
-| `POST /v1/invoices` (auth) | Create. **Asset-first**: body is `amount_usd_cents` (1…10¹³), `asset` (any catalog symbol — `BTC`, `SOL`, `TRX`, `USDC`, `LINK`, `PEPE`… see `GET /v1/assets`), `wallet` (your receiving address on that chain), and *optionally* `chain` + `network`. **When `chain` is omitted the engine auto-routes through the asset catalog** (`BTC`→bitcoin/mainnet, `SOL`→solana/mainnet, `TRX`→tron/mainnet, `USDC`→evm/base, `ARB`→evm/arbitrum, `PEPE`→evm/bsc…). Explicit `chain`: `evm`\|`bitcoin`\|`solana`\|`tron`\|`simnet`; `network` defaults per chain (`base` for EVM, `mainnet` elsewhere; legacy `mainnet` alias on EVM → `ethereum`). Multi-chain assets can pin any network from their `settleable_networks` (e.g. `USDT` on `tron` settles TRC-20, on `bsc` at 6dp via the verified Tether contract, on `base`…). Token contracts (ERC-20 / SPL mint / TRC-20) resolve automatically from the registry. Optional: `token_address?` (custom contract; decimals must be registered), `description?` (hashed into token), `ttl_secs?` (60–86400, default 900), `webhook_url?`. Returns invoice + `token` + `payment_url` + `asset_amount` (rate-locked at the chain's own precision) + `fee` breakdown + `birth_block`. Addresses are validated **cryptographically** at creation (base58check for BTC/TRON, bech32/bech32m for SegWit/taproot, 32-byte pubkey for Solana) — a typo'd address is rejected, not paid to the void. |
+| `POST /v1/invoices` (auth) | Create. **Asset-first**: body is `amount_usd_cents` (1…10¹³), `asset` (any catalog symbol — `BTC`, `SOL`, `TRX`, `XLM`, `USDC`, `LINK`, `PEPE`… see `GET /v1/assets`), `wallet` (your receiving address on that chain), and *optionally* `chain` + `network`. **When `chain` is omitted the engine auto-routes through the asset catalog** (`BTC`→bitcoin/mainnet, `SOL`→solana/mainnet, `TRX`→tron/mainnet, `XLM`→stellar/mainnet, `USDC`→evm/base, `ARB`→evm/arbitrum, `PEPE`→evm/bsc…). Explicit `chain`: `evm`\|`bitcoin`\|`solana`\|`tron`\|`stellar`\|`simnet`; `network` defaults per chain (`base` for EVM, `mainnet` elsewhere; legacy `mainnet` alias on EVM → `ethereum`). Multi-chain assets can pin any network from their `settleable_networks` (e.g. `USDT` on `tron` settles TRC-20, on `bsc` at 6dp via the verified Tether contract, on `base`…). Token contracts (ERC-20 / SPL mint / TRC-20 / Stellar issuer) resolve automatically from the registry. Optional: `token_address?` (custom contract or Stellar issuer; decimals must be registered), `description?` (hashed into token), `ttl_secs?` (60–86400, default 900), `webhook_url?`. Returns invoice + `token` + `payment_url` + `asset_amount` (rate-locked at the chain's own precision) + `fee` breakdown + `birth_block`. Addresses are validated **cryptographically** at creation (base58check for BTC/TRON, bech32/bech32m for SegWit/taproot, 32-byte pubkey for Solana, strkey CRC16-XModem for Stellar) — a typo'd address is rejected, not paid to the void. |
 | `GET /v1/invoices/:id?token=` | Live status observed **from the chain**: `pending` \| `paid` \| `underpaid` \| `expired`, `observed_qty`, `receipts[]`, `remaining_qty`, fee breakdown. Emits webhooks on transitions. Quantities (`qte`, `base_qty`, `observed_qty`, `remaining_qty`) travel as **decimal strings** — 18-decimal stablecoins exceed u64/JS-safe integers. EVM receipts are real on-chain transfers: `tx_hash`, `block`, `qty`, `confirmations`, `required_confirmations`, `confirmed`, `explorer_url`; TRON receipts carry real tx ids from confirmed TRC-20 transfers; Bitcoin receipts link blockstream explorer txs. A payment counts toward `observed_qty` only after the network's confirmation depth. |
 
 ### Connectors (universal payment receiver)
@@ -149,6 +149,12 @@ transfers. Overlapping polls share a 5 s server-side cache.
 | `GET /v1/simnet/blocks?limit=` | Explorer feed: hash-chained blocks + stats. |
 | `POST /v1/simnet/pay` `{to, asset, amount_minor, invoice_id?, from?}` | Inject a payment (the "demo wallet"). |
 | `GET /v1/simnet/balance/:address` | Lifetime received by an address. |
+
+### Stellar (SEP-2 federation — phone aliases for `G…` accounts)
+| | |
+|---|---|
+| `POST /v1/stellar/bind` `{phone, address, signature, default_country?}` | Publish the Stellar receiving account for a phone identity. `signature` is a hex ed25519 signature over `payphone-stellar-bind-v1|{e164}|{address}` made with the account's secret — **proof of control**, so only the key holder can point the alias (replayable for no other phone/address pair). Re-binding overwrites. |
+| `GET /v1/stellar/federation?q=name*domain&type=name` | SEP-2 federation server (unauthenticated, rate-limited per query). `name` = phone digits (with/without `+`) or a `ph_…` PayPhone ID. Resolves `{stellar_address, memo_type:"none"}` or 404. Any deployment serving `/.well-known/stellar.toml` points `FEDERATION_SERVER` here. |
 
 ## Errors
 

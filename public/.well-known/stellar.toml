@@ -1,0 +1,16 @@
+# Stellar ecosystem info for the PayPhone deployment (SEP-1).
+#
+# Served at /.well-known/stellar.toml — federation clients and wallets read
+# this to discover the federation server that resolves `phone*domain`
+# aliases (SEP-2). The alias table itself lives in the engine
+# (`GET /v1/stellar/federation`), populated only by owners of the target
+# account (ed25519 proof-of-control at `POST /v1/stellar/bind`).
+
+VERSION = "1.0.0"
+NETWORK_PASSPHRASE = "Public Global Stellar Network ; September 2015"
+FEDERATION_SERVER = "/api/v1/stellar/federation"
+
+[DOCUMENTATION]
+ORG_NAME = "PayPhone"
+ORG_URL = "https://github.com/sdeac2026-dotcom/payphone"
+ORG_DESCRIPTION = "Phone-number-first non-custodial crypto payments. Your phone number is your account — one phrase covers EVM chains and Stellar."
