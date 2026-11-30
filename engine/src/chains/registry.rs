@@ -304,7 +304,25 @@ pub const TRON_TOKENS: &[TokenSpec] = &[
     TokenSpec { symbol: "USDT", address: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", decimals: 6 },
 ];
 
-/// Non-EVM chain metadata (Bitcoin, Solana, Tron — watch-only adapters).
+/// Stellar issued assets. Native XLM carries no entry. `address` is the
+/// asset ISSUER account (`G…` — the issuer is what makes an asset the real
+/// one; a code alone is forgeable by anyone), and decimals is always 7:
+/// every Stellar amount is an int64 stroop count (1e-7) regardless of the
+/// asset's display convention, so counting in stroops loses nothing —
+/// including the 7-dp quantities SDEX path payments can genuinely produce.
+/// USDC issuer verified against Circle's documentation and live Horizon:
+/// `GET /assets?asset_code=USDC&asset_issuer=GA5ZSE…` resolves the real
+/// market, and the issuer account is Circle's own reserved account.
+pub const STELLAR_TOKENS: &[TokenSpec] = &[
+    TokenSpec {
+        symbol: "USDC",
+        address: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+        decimals: 7,
+    },
+];
+
+/// Non-EVM chain metadata (Bitcoin, Solana, Tron, Stellar — watch-only
+/// adapters).
 #[derive(Debug, Clone, Copy)]
 pub struct OffchainSpec {
     /// Canonical network name (`network` field for these invoices).
@@ -314,9 +332,10 @@ pub struct OffchainSpec {
     /// Native asset symbol.
     pub native: &'static str,
     /// Confirmations approximated in the observation model (bitcoin uses
-    /// chain-confirmed balances; solana/tron document their depth here).
+    /// chain-confirmed balances; solana/tron document their depth here;
+    /// stellar operations in a ledger are final — no reorgs exist).
     pub confirmations: u64,
-    /// SPL / TRC-20 tokens settleable on this chain.
+    /// SPL / TRC-20 / Stellar-issued tokens settleable on this chain.
     pub tokens: &'static [TokenSpec],
 }
 
@@ -341,6 +360,15 @@ pub const OFFCHAIN_CHAINS: &[OffchainSpec] = &[
         native: "TRX",
         confirmations: 20, // ~1 min, TronGrid `only_confirmed=true` enforces it
         tokens: TRON_TOKENS,
+    },
+    OffchainSpec {
+        name: "mainnet",
+        chain: "stellar",
+        native: "XLM",
+        // SCP finality: an operation in a ledger is final in ~5 s (one
+        // ledger close). No reorg ladder exists to climb.
+        confirmations: 1,
+        tokens: STELLAR_TOKENS,
     },
 ];
 
@@ -404,6 +432,7 @@ pub const ASSET_CATALOG: &[AssetSpec] = &[
     AssetSpec { symbol: "BTC",   name: "Bitcoin",                 default_chain: "bitcoin", default_network: "mainnet",   decimals: 8 },
     AssetSpec { symbol: "ETH",   name: "Ethereum",                default_chain: "evm",     default_network: "base",      decimals: 18 },
     AssetSpec { symbol: "SOL",   name: "Solana",                  default_chain: "solana",  default_network: "mainnet",   decimals: 9 },
+    AssetSpec { symbol: "XLM",   name: "Stellar Lumens",          default_chain: "stellar", default_network: "mainnet",   decimals: 7 },
     AssetSpec { symbol: "BNB",   name: "BNB",                     default_chain: "evm",     default_network: "bsc",       decimals: 18 },
     AssetSpec { symbol: "TRX",   name: "Tron",                    default_chain: "tron",    default_network: "mainnet",   decimals: 6 },
     AssetSpec { symbol: "AVAX",  name: "Avalanche",               default_chain: "evm",     default_network: "avalanche", decimals: 18 },
@@ -445,7 +474,6 @@ pub const ASSET_CATALOG: &[AssetSpec] = &[
     AssetSpec { symbol: "DOGE", name: "Dogecoin",             default_chain: "none", default_network: "", decimals: 8 },
     AssetSpec { symbol: "ADA",  name: "Cardano",              default_chain: "none", default_network: "", decimals: 6 },
     AssetSpec { symbol: "DOT",  name: "Polkadot",             default_chain: "none", default_network: "", decimals: 10 },
-    AssetSpec { symbol: "XLM",  name: "Stellar",              default_chain: "none", default_network: "", decimals: 7 },
     AssetSpec { symbol: "HBAR", name: "Hedera",               default_chain: "none", default_network: "", decimals: 8 },
     AssetSpec { symbol: "BCH",  name: "Bitcoin Cash",         default_chain: "none", default_network: "", decimals: 8 },
     AssetSpec { symbol: "LTC",  name: "Litecoin",             default_chain: "none", default_network: "", decimals: 8 },
@@ -674,5 +702,35 @@ mod tests {
             };
             assert_eq!(dp, a.decimals, "{} decimals drift vs default network", a.symbol);
         }
+    }
+
+    #[test]
+    fn stellar_registry_is_circle_usdc_in_stroops() {
+        // The chain spec: one mainnet, native XLM, Circle's USDC.
+        let st = find_offchain("stellar").expect("stellar must be registered");
+        assert_eq!((st.name, st.native), ("mainnet", "XLM"));
+        assert_eq!(st.confirmations, 1, "ledger inclusion is final — no reorg ladder");
+        // XLM itself is NOT an issued token (native).
+        assert!(resolve_offchain_token("stellar", "XLM").is_none());
+        // USDC: issuer-pinned, counted in stroops (7dp) — see STELLAR_TOKENS
+        // docs for why 7 and not the exchange-display 6.
+        let usdc = resolve_offchain_token("stellar", "usdc").expect("USDC on stellar");
+        assert_eq!(usdc.address, "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN");
+        assert_eq!(usdc.decimals, 7);
+        // Forged issuer does not resolve — only Circle's own issuer maps to
+        // the canonical USDC on Stellar.
+        let forged = find_offchain("stellar").unwrap().tokens
+            .iter().find(|t| t.address == "GCXOT2EBEMVY2BXVUPHYWVKVLEOJNZDLABPPWYQUDPQ6MTV5XDKOGXUS");
+        assert!(forged.is_none(), "no forged issuer may ever resolve");
+        // Catalog: XLM is now settleable by default on stellar mainnet, in
+        // stroops; USDC settles everywhere it exists across all chains.
+        let xlm = find_asset("xlm").unwrap();
+        assert_eq!((xlm.default_chain, xlm.default_network, xlm.decimals),
+            ("stellar", "mainnet", 7));
+        let usdc_everywhere = settleable_networks("USDC");
+        assert!(usdc_everywhere.contains(&("stellar", "mainnet")),
+            "stellar USDC must appear in the settleable sheet: {usdc_everywhere:?}");
+        let xlm_networks = settleable_networks("XLM");
+        assert_eq!(xlm_networks, vec![("stellar", "mainnet")]);
     }
 }
