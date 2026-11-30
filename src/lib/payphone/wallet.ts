@@ -255,6 +255,7 @@ export async function walletImportMnemonic(mnemonic: string, passphrase: string)
   if (words.split(" ").length < 12) throw new Error("That doesn't look like a mnemonic phrase (need 12+ words).");
   const account = mnemonicToAccount(words);
   unlockedAccount = account; // replaces any stale in-memory account — walletAddress() must match the keystore just saved
+  unlockedMnemonic = words; // the phrase is the Stellar derivation seed too
   const enc = await encryptSecret(words, passphrase);
   keystoreSave({ v: 1, kind: "mnemonic", address: account.address, createdAt: Date.now(), ...enc });
   return account.address;
@@ -265,6 +266,7 @@ export async function walletImportPrivateKey(pk: string, passphrase: string): Pr
   const key = pk.trim().toLowerCase().startsWith("0x") ? pk.trim() : `0x${pk.trim()}`;
   const account = privateKeyToAccount(key as `0x${string}`);
   unlockedAccount = account; // replaces any stale in-memory account — walletAddress() must match the keystore just saved
+  unlockedMnemonic = null; // a raw key cannot extend to Stellar — the UI explains
   const enc = await encryptSecret(key, passphrase);
   keystoreSave({ v: 1, kind: "key", address: account.address, createdAt: Date.now(), ...enc });
   return account.address;
@@ -273,6 +275,7 @@ export async function walletImportPrivateKey(pk: string, passphrase: string): Pr
 // ------------------------------------------------------------------ unlock --
 
 let unlockedAccount: LocalAccount | null = null;
+let unlockedMnemonic: string | null = null;
 
 export function walletIsUnlocked(): boolean {
   return unlockedAccount !== null;
@@ -280,6 +283,13 @@ export function walletIsUnlocked(): boolean {
 
 export function walletAddress(): string | null {
   return unlockedAccount?.address ?? null;
+}
+
+/** The unlocked session's BIP-39 phrase — the seed for the Stellar
+ * SEP-0005 derivation. `null` when the wallet was imported from a raw
+ * private key (a raw key cannot extend to Stellar; the UI says so). */
+export function walletMnemonic(): string | null {
+  return unlockedMnemonic;
 }
 
 /** Decrypt the keystore and hold the account in memory (never persisted). */
@@ -302,6 +312,11 @@ export async function walletUnlock(passphrase: string): Promise<string> {
     ks.kind === "mnemonic"
       ? mnemonicToAccount(plain.trim())
       : privateKeyToAccount(plain.trim() as `0x${string}`);
+  // The unlocked session already holds the EVM signing key in memory; the
+  // mnemonic (when the keystore is mnemonic-based) is kept alongside it so
+  // the Stellar leg can derive its SEP-0005 account from the SAME phrase —
+  // one backup recovers both chains. Same exposure class, never persisted.
+  unlockedMnemonic = ks.kind === "mnemonic" ? plain.trim() : null;
   // The passphrase just authenticated the secret, so the derived address is
   // ground truth. If the keystore's address label disagrees (older bug,
   // edited backup, partial import), correct it — otherwise the unlock
@@ -316,6 +331,7 @@ export async function walletUnlock(passphrase: string): Promise<string> {
 
 export function walletLock(): void {
   unlockedAccount = null;
+  unlockedMnemonic = null;
 }
 
 /** Reveal the secret (mnemonic or key). Requires the passphrase again. */
@@ -337,6 +353,7 @@ export async function walletRevealSecret(passphrase: string): Promise<string> {
 
 export function walletDestroy(): void {
   unlockedAccount = null;
+  unlockedMnemonic = null;
   localStorage.removeItem(KEYSTORE_KEY);
   localStorage.removeItem(ACTIVITY_KEY);
   localStorage.removeItem(GUARDIAN_KEY);
