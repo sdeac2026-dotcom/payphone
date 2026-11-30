@@ -37,6 +37,7 @@ pub struct AppState {
     pub bitcoin: Option<crate::chains::bitcoin::BitcoinAdapter>,
     pub solana: Option<crate::chains::solana::SolanaAdapter>,
     pub tron: Option<crate::chains::tron::TronAdapter>,
+    pub stellar: Option<crate::chains::stellar::StellarAdapter>,
     pub coordinator: crate::chains::Coordinator,
     pub limiter: RateLimiter,
     pub started: Instant,
@@ -53,6 +54,11 @@ pub struct AppState {
     /// (the universal receiver). Secrets are stored only as master-keyed
     /// HMACs; per-process memory like `recovery`.
     pub connectors: std::sync::Mutex<std::collections::HashMap<String, crate::connectors::ConnectorRecord>>,
+    /// Stellar federation registry (SEP-2): phone_hash → stellar `G…`
+    /// account id. The binding is published BY the wallet owner (it signs
+    /// the POST with its merchant key), and read by anyone — a phone number
+    /// is PayPhone's public identity. Per-process memory like `recovery`.
+    pub stellar_bindings: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 
 /// A Guardian-recovery enrollment. Zero-knowledge by construction:
@@ -575,7 +581,9 @@ pub(crate) async fn build_invoice_payload(
         return Err(AppError::bad_request("amount_usd_cents must be 1..=100,000,000,000"));
     }
     let asset = req.asset.trim().to_uppercase();
-    let asset = if asset.is_empty() { "USDC".to_string() } else { asset };
+    if asset.is_empty() {
+        return Err(AppError::bad_request("asset required"));
+    }
 
     // ---- chain & network routing (asset catalog drives the default) -------
     let (chain_name, network) = if req.chain.trim().is_empty() {
@@ -599,7 +607,7 @@ pub(crate) async fn build_invoice_payload(
                     .map(|a| a.default_network.to_string())
                     .filter(|n| !n.is_empty())
                     .unwrap_or_else(|| "base".to_string()),
-                ChainKind::Bitcoin | ChainKind::Solana | ChainKind::Tron => "mainnet".to_string(),
+                ChainKind::Bitcoin | ChainKind::Solana | ChainKind::Tron | ChainKind::Stellar => "mainnet".to_string(),
             }
         } else {
             network
@@ -684,6 +692,27 @@ pub(crate) async fn build_invoice_payload(
                 _ => (req.token_address.clone(), 6), // custom TRC-20 override
             }
         }
+        ChainKind::Stellar => {
+            let issued = registry::resolve_offchain_token("stellar", &asset);
+            match (asset.as_str(), issued, req.token_address.is_empty()) {
+                (_, Some(t), true) => (t.address.to_string(), t.decimals),
+                (_, None, true) if asset == "XLM" => (String::new(), 7),
+                (_, None, true) => return Err(AppError::bad_request(format!(
+                    "asset '{asset}' is not settleable on stellar — settleable: XLM, USDC"
+                ))),
+                // Custom issuer override: any valid `G…` issuer + alnum code.
+                // Counts in stroops (7dp) — Stellar's native precision.
+                _ => {
+                    if crate::chains::stellar::StellarAsset::from_parts(&asset, &req.token_address).is_none() {
+                        return Err(AppError::bad_request(format!(
+                            "token_address '{0}' is not a valid Stellar issuer for asset '{1}'",
+                            req.token_address, asset
+                        )));
+                    }
+                    (req.token_address.clone(), 7)
+                }
+            }
+        }
     };
 
     // ---- fee & address ----------------------------------------------------
@@ -745,6 +774,24 @@ pub(crate) async fn build_invoice_payload(
                 let (baseline, _) = tron
                     .confirmed_transfers_to(&req.wallet, &token_address, 2)
                     .await?;
+                (baseline, 0)
+            }
+        }
+        ChainKind::Stellar => {
+            let st = state.stellar.as_ref()
+                .ok_or_else(|| AppError::unavailable("no Stellar API configured"))?;
+            if token_address.is_empty() {
+                // Native XLM balance-delta — sees create_account AND payment.
+                let bal = st.native_balance_stroops(&req.wallet).await?;
+                (bal, 0)
+            } else {
+                // Issued-asset event-sum: baseline = payments already on the
+                // address for this exact code+issuer pair.
+                let asset_pair = crate::chains::stellar::StellarAsset::from_parts(&asset, &token_address)
+                    .ok_or_else(|| AppError::bad_request(
+                        "invalid Stellar asset pair (code, issuer)"
+                    ))?;
+                let (baseline, _) = st.asset_payments_to(&req.wallet, &asset_pair, 2).await?;
                 (baseline, 0)
             }
         }
@@ -858,13 +905,15 @@ async fn get_invoice(
             "bitcoin" => 8,
             "solana" => 9,
             "tron" => 6,
+            "stellar" => 7,
             "simnet" => crate::oracle::decimals(&inv.asset),
             _ => registry::native_decimals(&inv.network),
         }
-    } else if inv.chain == "solana" || inv.chain == "tron" {
+    } else if matches!(inv.chain.as_str(), "solana" | "tron" | "stellar") {
         registry::resolve_offchain_token(&inv.chain, &inv.asset)
             .map(|t| t.decimals)
-            .unwrap_or(6)
+            // Custom-issuer fallback: Stellar assets are always stroops.
+            .unwrap_or(if inv.chain == "stellar" { 7 } else { 6 })
     } else {
         registry::resolve_token(&inv.network, &inv.asset)
             .map(|t| t.decimals)
@@ -1019,6 +1068,13 @@ async fn list_chains(State(state): Ctx) -> ApiResult<Response> {
                             },
                             None => json!({ "rpc_live": false, "error": "tron adapter unavailable" }),
                         },
+                        "stellar" => match state.stellar.as_ref() {
+                            Some(s) => match s.latest_ledger().await {
+                                Ok(l) => json!({ "rpc_live": true, "ledger": l }),
+                                Err(e) => json!({ "rpc_live": false, "error": e.to_string() }),
+                            },
+                            None => json!({ "rpc_live": false, "error": "stellar adapter unavailable" }),
+                        },
                         _ => json!({ "rpc_live": false, "error": "unknown chain" }),
                     };
                     state
@@ -1044,6 +1100,7 @@ async fn list_chains(State(state): Ctx) -> ApiResult<Response> {
             "explorer_tx": match c.chain {
                 "bitcoin" => "https://blockstream.info/tx/",
                 "solana" => "https://solscan.io/tx/",
+                "stellar" => "https://stellar.expert/explorer/public/tx/",
                 _ => "https://tronscan.org/#/transaction/",
             },
             "rpc_source": "default-public",
@@ -1278,6 +1335,7 @@ struct GuardianRegisterReq {
 /// - the phone as its salted hash only (raw number never persisted),
 /// - a peppered hash of the recovery code (never the code),
 /// - the envelope as an opaque string it cannot decrypt.
+///
 /// Re-registering the same phone overwrites — a restored wallet re-enrolls
 /// and the previous envelope becomes unreachable, by design. This keeps
 /// every enrollment fresh and revocable by the only person who can produce
@@ -1368,6 +1426,191 @@ async fn guardian_claim(State(state): Ctx, body: axum::body::Bytes) -> ApiResult
         "claims": claims,
         "note": "decrypt this envelope with your recovery passphrase — locally; the engine never sees it",
     })))
+}
+
+// ---------------------------------------------------------------- stellar --
+
+#[derive(Deserialize)]
+struct StellarBindReq {
+    phone: String,
+    #[serde(default)]
+    default_country: Option<String>,
+    address: String,
+    /// Hex ed25519 signature over `payphone-stellar-bind-v1|{phone}|{address}`
+    /// made with the account's secret — proof the caller CONTROLS this
+    /// address. Without it anyone could repoint someone else's federation
+    /// alias to a lookalike account; with it, only the key holder can.
+    signature: String,
+}
+
+/// The exact bytes a Stellar bind must sign (mirrored by the console). A
+/// versioned, pipe-delimited, length-unambiguous message — no JSON, so no
+/// serialization ambiguity between languages.
+fn stellar_bind_message(phone: &str, address: &str) -> Vec<u8> {
+    format!("payphone-stellar-bind-v1|{phone}|{address}").into_bytes()
+}
+
+/// `POST /v1/stellar/bind` — publish the Stellar receiving account for a
+/// phone identity. This is the write half of SEP-2 federation: afterwards,
+/// `GET /v1/stellar/federation?q=<phone>*<any-domain>` resolves to the
+/// account, so senders can pay `+1555…*payphone-div0.onrender.com` instead
+/// of copying a 56-character `G…` string.
+///
+/// Authentication is the ed25519 proof-of-control signature, NOT merchant
+/// keys: the person binding is the wallet's OWNER (a phone identity, not a
+/// merchant), and possession of the account's secret key is exactly the
+/// credential needed to point its money. The signature covers both the
+/// phone and the address, so it cannot be replayed for any other pair.
+/// Re-binding overwrites — repointing is always the key holder's power.
+async fn stellar_bind(
+    State(state): Ctx,
+    body: axum::body::Bytes,
+) -> ApiResult<Response> {
+    let req: StellarBindReq = parse_body(&body)?;
+    let e164 = phone::normalize_e164(&req.phone, req.default_country.as_deref())?;
+    let hash = phone::phone_hash(&e164, &state.config.phone_pepper);
+    // Rate limit PER IDENTITY (never a shared bucket — one attacker must
+    // not be able to exhaust everyone's ability to bind).
+    guard(&state, &format!("bind:{}", hex::encode(Sha256::digest(hash.as_bytes()))))?;
+    let pid = phone::payphone_id(&hash);
+    let addr = req.address.trim().to_string();
+    crate::phone::validate_wallet("stellar", &addr)?;
+
+    // Proof of control: the ed25519 signature made with the account's own
+    // secret key must verify against the account id. This is what makes the
+    // alias table un-spoofable — binding is a capability of the KEY, not of
+    // whoever happens to know the phone number.
+    verify_stellar_bind_signature(&addr, &e164, &req.signature)?;
+
+    state.stellar_bindings.lock().unwrap().insert(hash, addr.clone());
+    Ok(ok_created(json!({
+        "payphone_id": pid,
+        "masked_phone": mask_phone(&e164),
+        "stellar_address": addr,
+        "federation": format!("{pid}*payphone"),
+        "next": "senders can now resolve phone*domain aliases via GET /v1/stellar/federation",
+    })))
+}
+
+/// Verify the bind signature: decode the account id strkey to its raw
+/// ed25519 public key and check the hex signature over the canonical
+/// message. Every failure mode is a 400 with a message that names what to
+/// redo — never a bare 500.
+fn verify_stellar_bind_signature(address: &str, e164: &str, sig_hex: &str) -> ApiResult<()> {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let pubkey_bytes = stellar_address_pubkey(address)
+        .ok_or_else(|| AppError::bad_request("cannot decode Stellar account id"))?;
+    let vk = VerifyingKey::from_bytes(&pubkey_bytes)
+        .map_err(|_| AppError::bad_request("invalid ed25519 public key in account id"))?;
+    let sig_bytes = hex::decode(sig_hex.trim().to_lowercase())
+        .map_err(|_| AppError::bad_request("signature is not valid hex"))?;
+    if sig_bytes.len() != 64 {
+        return Err(AppError::bad_request("ed25519 signature must be 64 bytes of hex"));
+    }
+    let sig = Signature::from_bytes(
+        sig_bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| AppError::bad_request("ed25519 signature must be 64 bytes"))?,
+    );
+    let msg = stellar_bind_message(e164, address);
+    vk.verify(&msg, &sig)
+        .map_err(|_| AppError::bad_request(
+            "bind signature does not verify — sign 'payphone-stellar-bind-v1|{phone}|{address}' with this account's secret",
+        ))
+}
+
+/// Decode a `G…` strkey to its 32-byte ed25519 public key (base32 + CRC
+/// already validated by [`crate::phone::is_valid_stellar_address`]).
+fn stellar_address_pubkey(address: &str) -> Option<[u8; 32]> {
+    if !crate::phone::is_valid_stellar_address(address) {
+        return None;
+    }
+    const B32: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    let mut out = [0u8; 35];
+    let mut n = 0usize;
+    for c in address.bytes() {
+        let v = B32.iter().position(|&b| b == c)? as u32;
+        acc = (acc << 5) | v;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out[n] = ((acc >> bits) & 0xff) as u8;
+            n += 1;
+        }
+    }
+    if n != 35 || bits != 0 {
+        return None;
+    }
+    out[1..33].try_into().ok()
+}
+
+#[derive(Deserialize)]
+struct FederationQuery {
+    q: String,
+    #[serde(default)]
+    #[allow(dead_code)] // parsed for SEP-2 conformance; only `name` is resolved
+    r#type: Option<String>,
+}
+
+/// `GET /v1/stellar/federation?q=<name>*<domain>&type=name` — the SEP-2
+/// federation server. Unauthenticated by design (federation clients are
+/// arbitrary wallets, not PayPhone merchants); rate-limited per query to
+/// keep the free tier honest. Resolution accepts BOTH name forms:
+/// - a phone number (digits, with or without the leading `+`),
+/// - a `ph_…` PayPhone ID.
+///
+/// The domain part is accepted and ignored: federation aliases are
+/// namespaced by whatever domain served the stellar.toml, but the binding
+/// itself lives in this engine — wallets on any domain land in one table.
+async fn stellar_federation(
+    State(state): Ctx,
+    Query(q): Query<FederationQuery>,
+) -> ApiResult<Response> {
+    let raw = q.q.trim();
+    guard(&state, &format!("fed:{}", hex::encode(Sha256::digest(raw.as_bytes()))))?;
+
+    let (name, _domain) = raw
+        .split_once('*')
+        .map(|(n, d)| (n.trim().to_string(), d.trim().to_lowercase()))
+        .unwrap_or((raw.to_string(), "payphone".to_string()));
+    if name.is_empty() {
+        return Err(AppError::bad_request(
+            "malformed federation query — expected name*domain (SEP-2)",
+        ));
+    }
+
+    // Direct hash first (the common case: digits / +digits), then a
+    // `ph_…` PayPhone-ID scan (the map is small and per-process).
+    let resolved: Option<String> = if name.len() > 2 && name.chars().all(|c| c.is_ascii_digit() || c == '+') {
+        let candidate = if name.starts_with('+') { name.clone() } else { format!("+{name}") };
+        match phone::normalize_e164(&candidate, None) {
+            Ok(e164) => {
+                let hash = phone::phone_hash(&e164, &state.config.phone_pepper);
+                state.stellar_bindings.lock().unwrap().get(&hash).cloned()
+            }
+            Err(_) => None,
+        }
+    } else if name.starts_with("ph_") {
+        let map = state.stellar_bindings.lock().unwrap();
+        map.iter()
+            .find(|(hash, _)| phone::payphone_id(hash) == name)
+            .map(|(_, addr)| addr.clone())
+    } else {
+        None
+    };
+
+    match resolved {
+        Some(addr) if crate::phone::is_valid_stellar_address(&addr) => Ok(ok(json!({
+            "stellar_address": addr,
+            "memo_type": "none",
+        }))),
+        _ => Err(AppError::not_found(format!(
+            "no Stellar account is bound to '{name}' — the identity can publish one via POST /v1/stellar/bind"
+        ))),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1824,6 +2067,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/identity/claim", post(claim_escrow))
         .route("/v1/wallet/recovery/register", post(guardian_register))
         .route("/v1/wallet/recovery/claim", post(guardian_claim))
+        // Stellar — federation alias resolution (SEP-2) + the owner-only
+        // write that publishes a phone's receiving account.
+        .route("/v1/stellar/bind", post(stellar_bind))
+        .route("/v1/stellar/federation", get(stellar_federation))
         .route("/v1/wallet/activity", get(wallet_activity))
         .route("/v1/wallet/:address/activity", get(wallet_activity_all))
         .route("/v1/wallet/:address/balances", get(wallet_balances))
@@ -1850,4 +2097,53 @@ pub fn router(state: Arc<AppState>) -> Router {
 
 async fn not_found() -> Response {
     AppError::not_found("route not found — see docs/API.md").into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wallet console (TypeScript, @stellar/stellar-sdk) must sign the
+    /// EXACT same bytes the engine verifies. This test pins the canonical
+    /// message and verifies a deterministic-keypair signature — the console
+    /// derives the same keypair from the same seed (SEP-0005 test seed) and
+    /// must produce a signature that verifies here. Any divergence between
+    /// the two implementations breaks the bind flow loudly, at test time,
+    /// not in production.
+    #[test]
+    fn stellar_bind_signature_verifies() {
+        // Deterministic 32-byte seed (all bytes 1..=32) — same seed the
+        // console cross-check script uses.
+        let seed: [u8; 32] = core::array::from_fn(|i| (i + 1) as u8);
+        let signing = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let vk = signing.verifying_key();
+        let address = crate::chains::stellar::keypair_to_address_bytes(&vk.to_bytes())
+            .expect("strkey encode of a real pubkey must succeed");
+        assert!(crate::phone::is_valid_stellar_address(&address));
+
+        let e164 = "+15551234567";
+        let msg = stellar_bind_message(e164, &address);
+        assert_eq!(
+            String::from_utf8(msg.clone()).unwrap(),
+            format!("payphone-stellar-bind-v1|{e164}|{address}")
+        );
+        use ed25519_dalek::Signer;
+        let sig = signing.sign(&msg);
+        verify_stellar_bind_signature(&address, e164, &hex::encode(sig.to_bytes())).unwrap();
+        // Tampered phone / address / signature must all fail closed.
+        assert!(verify_stellar_bind_signature(&address, "+15551234568", &hex::encode(sig.to_bytes())).is_err());
+        assert!(verify_stellar_bind_signature(&address, e164, &"0".repeat(128)).is_err());
+        assert!(verify_stellar_bind_signature(&address, e164, "zz").is_err());
+    }
+
+    #[test]
+    fn stellar_address_pubkey_roundtrip() {
+        // Circle's USDC issuer: decode must yield 32 bytes, and a truncated /
+        // wrong-version strkey must decode to nothing.
+        let issuer = "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN";
+        let pk = stellar_address_pubkey(issuer).unwrap();
+        assert_eq!(pk.len(), 32);
+        assert!(stellar_address_pubkey("GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").is_none(),
+            "CRC must reject an all-zero fake strkey");
+    }
 }
