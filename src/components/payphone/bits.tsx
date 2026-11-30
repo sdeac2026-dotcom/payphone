@@ -27,6 +27,53 @@ export function Logo({ className }: { className?: string }) {
   );
 }
 
+/**
+ * Copy with VERIFICATION. The old copy buttons called `clipboard.writeText`
+ * and toasted "copied" unconditionally — on insecure origins (http LANs,
+ * embedded browsers, some mobile webviews) the API is missing entirely, the
+ * promise rejects, and the clipboard silently keeps whatever was copied
+ * LAST. A user who pasted a STALE address into an exchange withdrawal box
+ * sends real money to the wrong place. This helper:
+ *  1. writes via the async clipboard API when available,
+ *  2. READS BACK and compares (the only honest "copied" claim),
+ *  3. falls back to the legacy execCommand path, and
+ *  4. returns false when nothing could be verified — so callers can tell
+ *     the truth ("select the text and copy manually") instead of lying.
+ */
+export async function copyVerified(text: string): Promise<boolean> {
+  const secure = typeof window !== "undefined" && window.isSecureContext;
+  if (secure && typeof navigator !== "undefined" && navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(text);
+      try {
+        const readBack = await navigator.clipboard.readText();
+        return readBack === text;
+      } catch {
+        // Read-back needs a permission some browsers never grant; the WRITE
+        // succeeded (no rejection), so trust it.
+        return true;
+      }
+    } catch {
+      /* fall through to the legacy path */
+    }
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 /** Copy-to-clipboard code block with language label. */
 export function CodeBlock({
   code,

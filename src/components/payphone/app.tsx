@@ -157,6 +157,28 @@ export function PayPhoneApp() {
             </Button>
           </div>
         </div>
+
+        {/* Mobile nav — the md+ navbar is hidden on phones, which used to
+            leave NO path to Wallet / Dashboard / Docs on a small screen.
+            One horizontal, edge-scrollable strip keeps every surface one
+            tap away on any width. */}
+        <nav className="border-t bg-background/60 md:hidden" aria-label="Primary (mobile)">
+          <div className="mx-auto flex max-w-6xl items-center gap-1 overflow-x-auto px-3 py-1.5">
+            <Button variant="ghost" size="sm" className="shrink-0" onClick={() => go("#/wallet")}>
+              <Wallet className="mr-1.5 h-3.5 w-3.5" /> Wallet
+            </Button>
+            <Button variant="ghost" size="sm" className="shrink-0" onClick={() => go("#/dashboard")}>
+              <LayoutDashboard className="mr-1.5 h-3.5 w-3.5" /> Dashboard
+            </Button>
+            <Button variant="ghost" size="sm" className="shrink-0" onClick={() => go("#/docs")}>
+              <BookOpen className="mr-1.5 h-3.5 w-3.5" /> Docs
+            </Button>
+            <Button variant="ghost" size="sm" className="shrink-0" onClick={() => go("#/")}
+              aria-label="PayPhone home">
+              <Github className="mr-1.5 h-3.5 w-3.5" /> GitHub
+            </Button>
+          </div>
+        </nav>
       </header>
 
       {/* ------------------------------------------------------------ main */}
