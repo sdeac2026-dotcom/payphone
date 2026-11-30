@@ -19,7 +19,7 @@ Rust engine · Next.js console · Python oracle · Solidity identity · AGPL-3.0
 **🟢 LIVE — this network is running right now: [payphone-div0.onrender.com](https://payphone-div0.onrender.com)**
 
 Real chains, real prices, non-custodial settlement straight to merchant
-wallets — 7 EVM mainnets + Bitcoin + Solana + Tron.
+wallets — 7 EVM mainnets + Bitcoin + Solana + Tron + Stellar.
 
 - **Paying someone?** You need nothing — open the payment link you were sent,
   pay from any wallet, done. No signup, no account, no fees for payers.
@@ -49,6 +49,14 @@ wallets — 7 EVM mainnets + Bitcoin + Solana + Tron.
   registry with contract addresses verified against the protocols' own
   docs; no invented APYs, risks stated on every entry.
   Guide: [`docs/EARN.md`](docs/EARN.md).
+- **One phrase, two ledgers?** The wallet derives a **Stellar** account
+  from the SAME 12-word phrase (SEP-0005 `m/44'/148'/0'`,
+  Freighter/Trezor-compatible — all five official test vectors reproduce
+  exactly): receive XLM and Circle's USDC, add/remove trustlines in one
+  tap, market-buy any SDEX token (brand-new coins included) with XLM, and
+  publish a phone alias (`+254…*your-domain`) that any SEP-2 wallet can
+  pay. Every Stellar surface is labeled per-network — a `0x…` address is
+  never accepted where a `G…` is required, and vice versa.
 - **Just exploring?** Try the [in-browser demo](https://sdeac2026-dotcom.github.io/payphone/)
   (SimNet toy chain, nothing real moves) or deploy your own node below.
 
@@ -63,8 +71,8 @@ wallets — 7 EVM mainnets + Bitcoin + Solana + Tron.
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template?template=https://github.com/sdeac2026-dotcom/payphone)
 
-One Docker container, one public port, all 10 real networks enabled
-(7 EVM mainnets + Bitcoin + Solana + Tron). Set 5 env vars, deploy, share
+One Docker container, one public port, all 11 real networks enabled
+(7 EVM mainnets + Bitcoin + Solana + Tron + Stellar). Set 5 env vars, deploy, share
 payment links. Full runbook: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) ·
 Render blueprint: [`render.yaml`](render.yaml)
 
@@ -98,7 +106,7 @@ Payer ──▶ PayPhone checkout (QR / link / phone number)
                 │  invoice token (signed, in URL fragment)
                 ▼
         PayPhone Engine (Rust, stateless)
-        ├── chain adapters: 7 EVM mainnets · Bitcoin · Solana · Tron · SimNet (dev)
+        ├── chain adapters: 7 EVM mainnets · Bitcoin · Solana · Tron · Stellar · SimNet (dev)
         ├── oracle service (Python): median-of-sources pricing + risk
         └── revenue engine: tiered fees, 60/25/15 split
                 │
@@ -299,8 +307,9 @@ entire payment lifecycle with zero gas. Flip `PAYPHONE_SIMNET=0` and set
 
 - **Add a chain** — implement the adapter surface (derive addresses, observe
   payments, emit receipts) and add a match arm. `engine/src/chains/evm.rs`
-  is the ~200-line reference implementation. Solana, Tron, Bitcoin and
-  Lightning are up for grabs.
+  is the EVM reference implementation; `engine/src/chains/stellar.rs` is
+  the non-EVM pattern (REST explorer API + issuer-pinned event-sum +
+  stroop-precision amounts). Lightning, Cardano and more are up for grabs.
 - **Improve the watcher** — v1 uses balance-delta observation with the
   creation-time baseline sealed in the invoice token. Indexed-provider
   webhooks are the production evolution; the signing contract won't change.
