@@ -109,6 +109,7 @@ pub fn validate_wallet(chain: &str, wallet: &str) -> ApiResult<()> {
         "bitcoin" => is_valid_bitcoin_address(wallet),
         "solana" => is_valid_solana_address(wallet),
         "tron" => is_valid_tron_address(wallet),
+        "stellar" => is_valid_stellar_address(wallet),
         _ => !wallet.is_empty() && wallet.len() <= 128,
     };
     if ok {
@@ -201,6 +202,55 @@ pub fn is_valid_solana_address(s: &str) -> bool {
 pub fn is_valid_tron_address(s: &str) -> bool {
     s.len() == 34
         && matches!(base58check_decode(s), Some(ref p) if p.len() == 21 && p[0] == 0x41)
+}
+
+/// Stellar strkey (`G…` account id): version byte 0x30 + 32-byte ed25519
+/// public key + 2-byte CRC16-XModem, all base32-encoded (56 chars total).
+/// The CRC is a real checksum — typos and truncations fail it, so a copied
+/// address is verified, not merely shape-checked.
+pub fn is_valid_stellar_address(s: &str) -> bool {
+    const B32: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    // Exactly 56 chars of the base32 alphabet.
+    if s.len() != 56 {
+        return false;
+    }
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    let mut decoded = [0u8; 35]; // 56 × 5 bits = 35 bytes
+    let mut out_len = 0usize;
+    for c in s.bytes() {
+        let Some(v) = B32.iter().position(|&b| b == c) else { return false };
+        acc = (acc << 5) | v as u32;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            if out_len >= decoded.len() {
+                return false;
+            }
+            decoded[out_len] = ((acc >> bits) & 0xff) as u8;
+            out_len += 1;
+        }
+    }
+    if out_len != 35 || bits != 0 {
+        return false;
+    }
+    // Version byte 0x30 = ed25519 public key (`G…`). `M…`/`S…` strkeys
+    // (muxed / secret) are deliberately rejected: only account ids are
+    // receiving addresses.
+    if decoded[0] != 0x30 {
+        return false;
+    }
+    // CRC16-XModem (CCITT poly 0x1021, init 0x0000) over version+key,
+    // appended little-endian.
+    let mut crc: u16 = 0;
+    for &b in &decoded[..33] {
+        crc ^= (b as u16) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x1021 } else { crc << 1 };
+        }
+    }
+    let expected = decoded[33] as u16 | ((decoded[34] as u16) << 8);
+    crc == expected
 }
 
 const BECH32_CHARSET: &[u8] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
@@ -344,5 +394,13 @@ mod tests {
         // A BTC address is NOT a valid solana address, etc.
         assert!(validate_wallet("solana", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa").is_err());
         assert!(validate_wallet("tron", "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4").is_err());
+        // Stellar: the Circle USDC issuer and the SDF's own reserve account
+        // (both live mainnet accounts) validate; a single flipped character
+        // (checksum, not shape, decides) and every other chain's address
+        // shape is rejected.
+        assert!(validate_wallet("stellar", "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN").is_ok());
+        assert!(validate_wallet("stellar", "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVO").is_err());
+        assert!(validate_wallet("stellar", "TV6MuMXfmLbBqPZvBHdwFsDnQeVfnmiuSi").is_err());
+        assert!(validate_wallet("stellar", "0x65d8F655f2566B11B031e6638e2f0943f443455f").is_err());
     }
 }

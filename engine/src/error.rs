@@ -69,6 +69,14 @@ impl AppError {
     pub fn unavailable(msg: impl Into<String>) -> Self {
         Self::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", msg)
     }
+
+    /// True when this error is a definitive `not_found` — a final answer
+    /// from an upstream (e.g. Horizon 404 for a never-activated Stellar
+    /// account) that callers may translate into a legitimate zero/empty
+    /// result instead of a fault.
+    pub fn is_not_found(&self) -> bool {
+        self.status == StatusCode::NOT_FOUND
+    }
 }
 
 impl IntoResponse for AppError {

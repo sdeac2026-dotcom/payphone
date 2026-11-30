@@ -42,6 +42,8 @@ pub struct Config {
     pub sol_rpc_url: Option<String>,
     /// TronGrid API base (override `TRON_API_BASE`).
     pub tron_api_base: Option<String>,
+    /// Stellar Horizon API base (override `STELLAR_API_BASE`).
+    pub stellar_api_base: Option<String>,
     /// CORS allowed origins (`*` for development).
     pub cors_origins: Vec<String>,
     /// Rate limit: requests per minute per API key / IP.
@@ -166,6 +168,7 @@ impl Config {
         let btc_api_base = env_opt("BTC_API_BASE");
         let sol_rpc_url = env_opt("SOL_RPC_URL");
         let tron_api_base = env_opt("TRON_API_BASE");
+        let stellar_api_base = env_opt("STELLAR_API_BASE");
 
         let cors_origins = env::var("PAYPHONE_CORS_ORIGINS")
             .unwrap_or_else(|_| "*".to_string())
@@ -233,6 +236,7 @@ impl Config {
             btc_api_base,
             sol_rpc_url,
             tron_api_base,
+            stellar_api_base,
             cors_origins,
             rate_limit_per_min,
             replay_window_secs,
