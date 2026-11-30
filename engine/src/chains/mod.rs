@@ -16,6 +16,10 @@
 //!   (balance-delta).
 //! - [`tron::TronAdapter`] — watch-only TRX / TRC-20 via TronGrid
 //!   (confirmed event-sum for TRC-20, balance-delta for native).
+//! - [`stellar::StellarAdapter`] — watch-only XLM / issued assets (USDC…)
+//!   via Horizon (event-sum for issued assets, balance-delta for native —
+//!   a fresh account's first XLM arrives as `create_account`, not
+//!   `payment`, so delta is the only model that sees it).
 //!
 //! Adding a chain = adding one adapter module and a match arm in
 //! [`Coordinator`]. That's the whole integration surface — see
@@ -26,6 +30,7 @@ pub mod evm;
 pub mod registry;
 pub mod simnet;
 pub mod solana;
+pub mod stellar;
 pub mod tron;
 
 use crate::error::{ApiResult, AppError};
@@ -42,6 +47,7 @@ pub enum ChainKind {
     Bitcoin,
     Solana,
     Tron,
+    Stellar,
 }
 
 impl ChainKind {
@@ -52,8 +58,9 @@ impl ChainKind {
             "bitcoin" | "btc" => Ok(ChainKind::Bitcoin),
             "solana" | "sol" => Ok(ChainKind::Solana),
             "tron" => Ok(ChainKind::Tron),
+            "stellar" | "xlm" => Ok(ChainKind::Stellar),
             other => Err(AppError::bad_request(format!(
-                "unknown chain '{other}' (supported: simnet, evm, bitcoin, solana, tron)"
+                "unknown chain '{other}' (supported: simnet, evm, bitcoin, solana, tron, stellar)"
             ))),
         }
     }
@@ -66,6 +73,7 @@ impl ChainKind {
             ChainKind::Bitcoin => "bitcoin",
             ChainKind::Solana => "solana",
             ChainKind::Tron => "tron",
+            ChainKind::Stellar => "stellar",
         }
     }
 }
@@ -90,6 +98,7 @@ pub struct Coordinator {
     pub bitcoin: Option<bitcoin::BitcoinAdapter>,
     pub solana: Option<solana::SolanaAdapter>,
     pub tron: Option<tron::TronAdapter>,
+    pub stellar: Option<stellar::StellarAdapter>,
 }
 
 impl Coordinator {
@@ -131,6 +140,13 @@ impl Coordinator {
                     .ok_or_else(|| AppError::unavailable("no Tron API configured (TRON_API_BASE)"))?;
                 trx.observe_invoice(invoice).await
             }
+            ChainKind::Stellar => {
+                let st = self
+                    .stellar
+                    .as_ref()
+                    .ok_or_else(|| AppError::unavailable("no Stellar API configured (STELLAR_API_BASE)"))?;
+                st.observe_invoice(invoice).await
+            }
         }
     }
 
@@ -150,7 +166,7 @@ impl Coordinator {
             }
             ChainKind::Evm => {
                 let evm = self.evm.as_ref().ok_or_else(|| AppError::unavailable(
-                    "no EVM RPC configured (set EVM_RPC_<NETWORK>)",
+                    "no EVM RPC configured (set EVM_RPC_<NETWORK>",
                 ))?;
                 if !evm.has_network(network) {
                     return Err(AppError::unavailable(format!(
@@ -188,6 +204,17 @@ impl Coordinator {
                 if !network.eq_ignore_ascii_case("mainnet") {
                     return Err(AppError::bad_request(
                         "tron invoices settle on network 'mainnet' only",
+                    ));
+                }
+                Ok(())
+            }
+            ChainKind::Stellar => {
+                if self.stellar.is_none() {
+                    return Err(AppError::unavailable("no Stellar API configured"));
+                }
+                if !network.eq_ignore_ascii_case("mainnet") {
+                    return Err(AppError::bad_request(
+                        "stellar invoices settle on network 'mainnet' only",
                     ));
                 }
                 Ok(())

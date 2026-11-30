@@ -74,6 +74,7 @@ async fn main() {
     let bitcoin = crate::chains::bitcoin::BitcoinAdapter::new(config.btc_api_base.clone());
     let solana = crate::chains::solana::SolanaAdapter::new(config.sol_rpc_url.clone());
     let tron = crate::chains::tron::TronAdapter::new(config.tron_api_base.clone());
+    let stellar = crate::chains::stellar::StellarAdapter::new(config.stellar_api_base.clone());
 
     let coordinator = Coordinator {
         simnet: simnet.clone(),
@@ -81,6 +82,7 @@ async fn main() {
         bitcoin: bitcoin.clone(),
         solana: solana.clone(),
         tron: tron.clone(),
+        stellar: stellar.clone(),
     };
 
     let state = Arc::new(routes::AppState {
@@ -91,6 +93,7 @@ async fn main() {
         bitcoin,
         solana,
         tron,
+        stellar,
         coordinator,
         limiter: RateLimiter::new(config.rate_limit_per_min),
         started: Instant::now(),
@@ -98,6 +101,7 @@ async fn main() {
         tier_used_tx: std::sync::Mutex::new(std::collections::HashSet::new()),
         recovery: std::sync::Mutex::new(std::collections::HashMap::new()),
         connectors: std::sync::Mutex::new(std::collections::HashMap::new()),
+        stellar_bindings: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
 
     // ---- CORS --------------------------------------------------------------
@@ -125,15 +129,15 @@ async fn main() {
     }
 
     // ---- banner ------------------------------------------------------------
-    println!("\n  ╔═══════════════════════════════════════════════════════════╗");
+    println!("\n  ╔═══════════════════════════════════════════════════════╗");
     println!("  ║   PayPhone Engine v{} — your phone number is your wallet", env!("CARGO_PKG_VERSION"));
-    println!("  ╠═══════════════════════════════════════════════════════════╣");
+    println!("  ╠═══════════════════════════════════════════════════════╣");
     println!("  ║   listening      : http://0.0.0.0:{}", config.port);
     println!("  ║   simnet         : {}", if config.simnet_enabled { "enabled (demo chain)" } else { "disabled" });
     println!("  ║   evm networks   : {} (real mainnet watching)", crate::chains::registry::NETWORKS.iter().map(|n| n.name).collect::<Vec<_>>().join(", "));
-    println!("  ║   other chains   : bitcoin, solana, tron (watch-only, real mainnets)");
+    println!("  ║   other chains   : bitcoin, solana, tron, stellar (watch-only, real mainnets)");
     println!("  ║   oracle         : {}", config.oracle_url.clone().unwrap_or_else(|| "direct CoinGecko".into()));
-    println!("  ╚═══════════════════════════════════════════════════════════╝");
+    println!("  ╚═══════════════════════════════════════════════════════╝");
     if config.demo_mode {
         println!("\n  ⚠  DEMO MODE — PAYPHONE_MASTER_KEY is unset, using development keys.");
         println!("     Set PAYPHONE_MASTER_KEY + PAYPHONE_SIGNING_KEY before going live.\n");
